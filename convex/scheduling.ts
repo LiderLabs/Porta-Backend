@@ -773,13 +773,18 @@ export const listBusyTimes = query({
   },
 });
 
-/** Kiosk lookup: the visitor types their email and finds their own booking.
- *  Exact email match, inside the check-in window, approved or accepted only, minimal fields. */
+/** Kiosk lookup: find a booking by email, full name, or phone within the check-in window. */
 export const findMyVisit = query({
-  args: { orgSlug: v.string(), email: v.string() },
-  handler: async (ctx, { orgSlug, email }) => {
-    const wanted = email.toLowerCase().trim();
-    if (!wanted || wanted.length > 254) return [];
+  args: {
+    orgSlug: v.string(),
+    searchTerm: v.optional(v.string()),
+    email: v.optional(v.string()),
+  },
+  handler: async (ctx, { orgSlug, searchTerm, email }) => {
+    const term = (searchTerm ?? email ?? "").trim();
+    if (!term || term.length > 254) return [];
+    const wanted = term.toLowerCase().replace(/\s+/g, " ");
+    const phoneDigits = /^[+()\d.\s-]+$/.test(term) ? term.replace(/\D/g, "") : "";
     const org = await resolvePublicOrg(ctx, orgSlug);
     if (!org) return [];
     const now = Date.now();
@@ -791,10 +796,24 @@ export const findMyVisit = query({
       .collect();
     const matches = candidates
       .filter(
-        (v) =>
-          v.orgId === org._id &&
-          ["approved", "accepted"].includes(v.status) &&
-          v.visitorEmail?.toLowerCase().trim() === wanted,
+        (v) => {
+          if (
+            v.orgId !== org._id ||
+            !["pending", "approved", "accepted", "checked_in"].includes(v.status)
+          ) {
+            return false;
+          }
+          const matchesEmail = v.visitorEmail?.toLowerCase().trim() === wanted;
+          const matchesName = v.visitorName?.trim().toLowerCase().replace(/\s+/g, " ") === wanted;
+          const storedPhone = v.visitorPhone?.replace(/\D/g, "") ?? "";
+          const matchesPhone =
+            phoneDigits.length >= 7 &&
+            (storedPhone === phoneDigits ||
+              (phoneDigits.length >= 9 &&
+                storedPhone.length >= 9 &&
+                storedPhone.slice(-9) === phoneDigits.slice(-9)));
+          return matchesEmail || matchesName || matchesPhone;
+        },
       )
       .slice(0, 5);
     const withHosts = await attachHostNames(ctx, matches);
@@ -803,6 +822,7 @@ export const findMyVisit = query({
       visitorName: v.visitorName,
       scheduledDate: v.scheduledDate,
       hostName: v.hostName,
+      status: v.status,
     }));
   },
 });

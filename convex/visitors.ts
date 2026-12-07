@@ -5,8 +5,12 @@ import { resolveOrgId } from "./getOrgId";
 import { requireAdminOrReceptionist, assertSameOrg } from "./authHelpers";
 
 export const getTodayStats = query({
-  args: {},
-  handler: async (ctx) => {
+  args: {
+    dayStart: v.optional(v.number()),
+    nextDayStart: v.optional(v.number()),
+    previousDayStart: v.optional(v.number()),
+  },
+  handler: async (ctx, { dayStart, nextDayStart, previousDayStart }) => {
     const orgId = await resolveOrgId(ctx);
     if (!orgId) {
       return {
@@ -14,40 +18,129 @@ export const getTodayStats = query({
         currentlyIn:    0,
         checkedOut:     0,
         totalYesterday: 0,
+        walkInsToday:   0,
+        scheduledToday: 0,
       };
     }
 
     const now = Date.now();
-    const startOfDay = new Date(now);
-    startOfDay.setUTCHours(0, 0, 0, 0);
-    const startTs = startOfDay.getTime();
-    const endOfDay = new Date(now);
-    endOfDay.setUTCHours(23, 59, 59, 999);
-    const yesterdayStart = new Date(startTs - 86400000);
-    const yesterdayEnd   = new Date(startTs - 1);
+    const utcStartOfDay = new Date(now);
+    utcStartOfDay.setUTCHours(0, 0, 0, 0);
+    const startTs = dayStart ?? utcStartOfDay.getTime();
+    const endTs = nextDayStart ?? startTs + 86400000;
+    const yesterdayStartTs = previousDayStart ?? startTs - (endTs - startTs);
+    if (
+      !Number.isFinite(startTs) ||
+      !Number.isFinite(endTs) ||
+      !Number.isFinite(yesterdayStartTs) ||
+      endTs <= startTs ||
+      yesterdayStartTs >= startTs
+    ) {
+      throw new Error("Invalid dashboard date range");
+    }
 
     const todayVisitors = await ctx.db
       .query("visitors")
       .withIndex("by_checkInTime", (q) =>
-        q.gte("checkInTime", startTs).lte("checkInTime", endOfDay.getTime())
+        q.gte("checkInTime", startTs).lt("checkInTime", endTs)
       )
       .collect();
 
     const yesterdayVisitors = await ctx.db
       .query("visitors")
       .withIndex("by_checkInTime", (q) =>
-        q.gte("checkInTime", yesterdayStart.getTime()).lte("checkInTime", yesterdayEnd.getTime())
+        q.gte("checkInTime", yesterdayStartTs).lt("checkInTime", startTs)
       )
       .collect();
 
-    const filteredToday = todayVisitors.filter((v) => v.orgId === orgId);
-    const filteredYesterday = yesterdayVisitors.filter((v) => v.orgId === orgId);
+    const currentVisitors = await ctx.db
+      .query("visitors")
+      .withIndex("by_status", (q) => q.eq("status", "IN"))
+      .collect();
+    const scheduledVisits = await ctx.db
+      .query("scheduledVisits")
+      .withIndex("by_org", (q) => q.eq("orgId", orgId))
+      .collect();
+
+    const filteredToday = todayVisitors.filter((visitor) => visitor.orgId === orgId);
+    const filteredYesterday = yesterdayVisitors.filter((visitor) => visitor.orgId === orgId);
+    const arrivedVisitsToday = scheduledVisits.filter((visit) => {
+      const arrivedAt = visit.checkedInAt ?? (
+        visit.status === "completed" ? visit.completedAt : undefined
+      );
+      return arrivedAt !== undefined && arrivedAt >= startTs && arrivedAt < endTs;
+    });
+    const completedVisitsToday = scheduledVisits.filter((visit) =>
+      visit.status === "completed" &&
+      visit.completedAt !== undefined &&
+      visit.completedAt >= startTs &&
+      visit.completedAt < endTs
+    );
+    const onsiteVisits = scheduledVisits.filter((visit) =>
+      visit.status === "checked_in" || visit.status === "in_meeting"
+    );
+    const activeScheduledToday = scheduledVisits.filter((visit) =>
+      visit.scheduledDate >= startTs &&
+      visit.scheduledDate < endTs &&
+      !["cancelled", "rejected", "declined", "no_show"].includes(visit.status)
+    );
+
+    const todayVisitorIds = new Set(
+      filteredToday.map((visitor) => String(visitor.scheduledVisitId ?? visitor._id))
+    );
+    for (const visit of arrivedVisitsToday) {
+      todayVisitorIds.add(String(visit._id));
+    }
+
+    const onsiteVisitorIds = new Set(
+      currentVisitors
+        .filter((visitor) => visitor.orgId === orgId)
+        .map((visitor) => String(visitor.scheduledVisitId ?? visitor._id))
+    );
+    for (const visit of onsiteVisits) onsiteVisitorIds.add(String(visit._id));
+
+    const checkedOutVisitorIds = new Set(
+      filteredToday
+        .filter((visitor) => visitor.status === "OUT")
+        .map((visitor) => String(visitor.scheduledVisitId ?? visitor._id))
+    );
+    for (const visit of completedVisitsToday) checkedOutVisitorIds.add(String(visit._id));
+
+    const yesterdayVisitorIds = new Set(
+      filteredYesterday.map((visitor) => String(visitor.scheduledVisitId ?? visitor._id))
+    );
+    for (const visit of scheduledVisits) {
+      const arrivedAt = visit.checkedInAt ?? (
+        visit.status === "completed" ? visit.completedAt : undefined
+      );
+      if (arrivedAt !== undefined && arrivedAt >= yesterdayStartTs && arrivedAt < startTs) {
+        yesterdayVisitorIds.add(String(visit._id));
+      }
+    }
+
+    const walkInVisitorIds = new Set(
+      filteredToday
+        .filter((visitor) => !visitor.scheduledVisitId)
+        .map((visitor) => String(visitor._id))
+    );
+    for (const visit of scheduledVisits) {
+      if (
+        visit.source === "walkin" &&
+        visit.scheduledDate >= startTs &&
+        visit.scheduledDate < endTs &&
+        !["cancelled", "rejected", "declined", "no_show"].includes(visit.status)
+      ) {
+        walkInVisitorIds.add(String(visit._id));
+      }
+    }
 
     return {
-      totalToday:     filteredToday.length,
-      currentlyIn:    filteredToday.filter((v) => v.status === "IN").length,
-      checkedOut:     filteredToday.filter((v) => v.status === "OUT").length,
-      totalYesterday: filteredYesterday.length,
+      totalToday:     todayVisitorIds.size,
+      currentlyIn:    onsiteVisitorIds.size,
+      checkedOut:     checkedOutVisitorIds.size,
+      totalYesterday: yesterdayVisitorIds.size,
+      walkInsToday:   walkInVisitorIds.size,
+      scheduledToday: activeScheduledToday.length,
     };
   },
 });
