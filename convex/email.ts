@@ -1,5 +1,6 @@
-import { internalAction } from "./_generated/server";
+import { action, internalAction } from "./_generated/server";
 import { v } from "convex/values";
+import { requireStaffMember } from "./authHelpers";
 
 // ── Shared email sender ───────────────────────────────────────────────────────
 async function sendEmail({
@@ -50,6 +51,27 @@ function escapeHtml(value: string) {
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 }
+
+export const sendNotification = action({
+  args: {
+    to: v.string(),
+    subject: v.string(),
+    message: v.string(),
+  },
+  handler: async (ctx, { to, subject, message }) => {
+    await requireStaffMember(ctx);
+    const recipient = to.trim().toLowerCase();
+    const title = subject.trim();
+    const body = message.trim();
+    if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(recipient)) {
+      throw new Error("Enter a valid recipient email address");
+    }
+    if (!title || title.length > 200) throw new Error("Email subject must be between 1 and 200 characters");
+    if (!body || body.length > 10000) throw new Error("Email message must be between 1 and 10,000 characters");
+    const html = `<div style="font-family:Arial,sans-serif;line-height:1.6;white-space:pre-wrap">${escapeHtml(body)}</div>`;
+    return await sendEmail({ to: recipient, subject: title, html });
+  },
+});
 
 // ── Format helpers ────────────────────────────────────────────────────────────
 function formatDate(ts: number) {

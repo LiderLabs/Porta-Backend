@@ -361,6 +361,48 @@ export default defineSchema({
     .index("by_to", ["toClerkId"])
     .index("by_from", ["fromClerkId"]),
 
+  whatsappConnections: defineTable({
+    orgId: v.string(),
+    phoneNumberId: v.string(),
+    encryptedAccessToken: v.string(),
+    encryptionIv: v.string(),
+    templateName: v.string(),
+    languageCode: v.string(),
+    defaultCountryCode: v.string(),
+    updatedAt: v.number(),
+  })
+    .index("by_org", ["orgId"])
+    .index("by_phone_number_id", ["phoneNumberId"]),
+
+  whatsappConversations: defineTable({
+    orgId: v.string(),
+    phoneNumberId: v.string(),
+    contactPhone: v.string(),
+    contactName: v.string(),
+    lastMessage: v.string(),
+    lastMessageAt: v.number(),
+    windowExpiresAt: v.number(),
+    unreadCount: v.number(),
+  })
+    .index("by_org", ["orgId"])
+    .index("by_org_last_message", ["orgId", "lastMessageAt"])
+    .index("by_org_phone", ["orgId", "contactPhone"]),
+
+  whatsappMessages: defineTable({
+    orgId: v.string(),
+    conversationId: v.id("whatsappConversations"),
+    direction: v.union(v.literal("inbound"), v.literal("outbound")),
+    message: v.string(),
+    createdAt: v.number(),
+    status: v.optional(v.string()),
+    metaMessageId: v.optional(v.string()),
+    templateName: v.optional(v.string()),
+    senderClerkId: v.optional(v.string()),
+    senderName: v.optional(v.string()),
+  })
+    .index("by_conversation", ["conversationId"])
+    .index("by_meta_message_id", ["metaMessageId"]),
+
   rooms: defineTable({
     name: v.string(),
     floor: v.optional(v.string()),
