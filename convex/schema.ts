@@ -227,6 +227,8 @@ export default defineSchema({
     visitorPhone: v.optional(v.string()),
     visitorEmail: v.optional(v.string()),
     visitorCompany: v.optional(v.string()),
+    whatsappOptIn: v.optional(v.boolean()),
+    whatsappOptInAt: v.optional(v.number()),
     purpose: v.optional(v.string()),
     hostId: v.optional(v.id("staff")),
     hostStaffId: v.optional(v.id("staff")),

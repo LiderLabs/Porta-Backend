@@ -333,6 +333,7 @@ export const publicBook = mutation({
     visitorEmail: v.optional(v.string()),
     visitorPhone: v.optional(v.string()),
     visitorCompany: v.optional(v.string()),
+    whatsappOptIn: v.optional(v.boolean()),
     purpose: v.optional(v.string()),
     hostStaffId: v.optional(v.id("staff")),
     scheduledDate: v.number(),
@@ -343,7 +344,7 @@ export const publicBook = mutation({
     walkIn: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
-    const { hostStaffId, orgSlug, walkIn, ...rest } = args;
+    const { hostStaffId, orgSlug, walkIn, whatsappOptIn, ...rest } = args;
     const now = Date.now();
     const isWalkIn = walkIn === true;
     const when = isWalkIn ? now : args.scheduledDate;
@@ -359,6 +360,9 @@ export const publicBook = mutation({
     if ((args.notes ?? "").length > 1000) throw new ConvexError("Notes are too long (1000 characters max).");
     if ((args.visitorCompany ?? "").length > 200) throw new ConvexError("Company is too long (200 characters max).");
     if ((args.visitorPhone ?? "").length > 50) throw new ConvexError("Phone number is too long.");
+    if (whatsappOptIn && !args.visitorPhone?.trim()) {
+      throw new ConvexError("A phone number is required to opt in to WhatsApp appointment updates.");
+    }
 
     let visitorEmail: string | undefined;
     if (args.visitorEmail && args.visitorEmail.trim()) {
@@ -419,6 +423,8 @@ export const publicBook = mutation({
       ...rest,
       visitorName,
       visitorEmail,
+      whatsappOptIn: !isWalkIn && whatsappOptIn === true,
+      whatsappOptInAt: !isWalkIn && whatsappOptIn === true ? now : undefined,
       duration,
       hostId: hostStaffId,
       scheduledDate: when,
@@ -456,6 +462,7 @@ export const approve = mutation({
     const auth = await requireStaffMember(ctx);
     const visit = await loadVisitInOrg(ctx, visitId, auth.orgId);
     const approvedBy = actingName(auth);
+    const isNewApproval = visit.status !== "approved" && visit.status !== "accepted";
 
     await ctx.db.patch(visitId, {
       status: "approved",
@@ -464,19 +471,53 @@ export const approve = mutation({
     });
     await logActivity(ctx, auth, visit, "APPROVED");
 
-    // Send "booking confirmed" email to visitor
-    if (visit.visitorEmail) {
+    if (isNewApproval) {
       const host = visit.hostId ? await ctx.db.get(visit.hostId) : null;
-      await ctx.scheduler.runAfter(0, internal.email.sendBookingConfirmed, {
-        to: visit.visitorEmail,
-        visitorName: visit.visitorName,
-        hostName: host?.name ?? undefined,
-        scheduledDate: visit.scheduledDate,
-        purpose: visit.purpose ?? undefined,
-        visitorCompany: visit.visitorCompany ?? undefined,
-        notes: visit.notes ?? undefined,
-        approvedBy,
-      });
+      const org = await ctx.db.get(auth.orgId as Id<"organizations">);
+
+      if (visit.visitorEmail) {
+        await ctx.scheduler.runAfter(0, internal.email.sendBookingConfirmed, {
+          to: visit.visitorEmail,
+          visitorName: visit.visitorName,
+          hostName: host?.name ?? undefined,
+          scheduledDate: visit.scheduledDate,
+          purpose: visit.purpose ?? undefined,
+          visitorCompany: visit.visitorCompany ?? undefined,
+          notes: visit.notes ?? undefined,
+          approvedBy,
+        });
+      }
+
+      if (visit.source !== "walkin" && host?.email) {
+        await ctx.scheduler.runAfter(0, internal.email.sendHostBookingNotification, {
+          to: host.email,
+          hostName: host.name,
+          visitorName: visit.visitorName,
+          visitorCompany: visit.visitorCompany ?? undefined,
+          scheduledDate: visit.scheduledDate,
+          duration: visit.duration,
+          purpose: visit.purpose ?? undefined,
+        });
+      }
+
+      if (visit.source === "online" && visit.whatsappOptIn && visit.visitorPhone && org) {
+        const connection = await ctx.db
+          .query("whatsappConnections")
+          .withIndex("by_org", (q) => q.eq("orgId", auth.orgId))
+          .first();
+        if (connection) {
+          await ctx.scheduler.runAfter(0, internal.whatsapp.sendApprovedBookingNotification, {
+            orgId: auth.orgId,
+            phone: visit.visitorPhone,
+            recipientName: visit.visitorName,
+            orgName: org.name,
+            appointmentDate: visit.scheduledDate,
+            purpose: visit.purpose ?? "",
+            senderClerkId: auth.identity.subject,
+            senderName: approvedBy,
+          });
+        }
+      }
     }
   },
 });

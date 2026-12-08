@@ -275,6 +275,59 @@ export const sendBookingConfirmed = internalAction({
   },
 });
 
+export const sendHostBookingNotification = internalAction({
+  args: {
+    to: v.string(),
+    hostName: v.string(),
+    visitorName: v.string(),
+    visitorCompany: v.optional(v.string()),
+    scheduledDate: v.number(),
+    duration: v.optional(v.number()),
+    purpose: v.optional(v.string()),
+  },
+  handler: async (_ctx, args) => {
+    const dateStr = formatDate(args.scheduledDate);
+    const timeStr = formatTime(args.scheduledDate);
+    const html = `
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#f6f8fa;font-family:Arial,sans-serif">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#f6f8fa;padding:32px 0">
+    <tr><td align="center">
+      <table width="580" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:12px;overflow:hidden;border:1px solid #d0d7de">
+        <tr><td style="background:#1a7f37;padding:24px 32px;color:#fff">
+          <div style="font-size:21px;font-weight:700">Appointment approved</div>
+          <div style="font-size:14px;margin-top:5px">A visitor is scheduled to meet you</div>
+        </td></tr>
+        <tr><td style="padding:28px 32px;color:#1f2328">
+          <p>Hello <strong>${escapeHtml(args.hostName)}</strong>,</p>
+          <p>${escapeHtml(args.visitorName)} has an approved appointment with you.</p>
+          <table width="100%" cellpadding="0" cellspacing="0" style="background:#f6f8fa;border:1px solid #d0d7de;border-radius:8px;padding:14px">
+            <tr><td>
+              ${row("Date", dateStr)}
+              ${row("Time", timeStr)}
+              ${args.duration ? row("Duration", `${args.duration} minutes`) : ""}
+              ${args.visitorCompany ? row("Company", args.visitorCompany) : ""}
+              ${args.purpose ? row("Purpose", args.purpose) : ""}
+            </td></tr>
+          </table>
+          <p style="font-size:12px;color:#656d76;margin-top:20px">Sent by Porta · Visit Management System</p>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+    await sendEmail({
+      to: args.to,
+      subject: `Appointment approved — ${args.visitorName} — ${dateStr}`,
+      html,
+    });
+    return { success: true };
+  },
+});
+
 // ── HTML helpers ──────────────────────────────────────────────────────────────
 function row(label: string, value: string) {
   return `

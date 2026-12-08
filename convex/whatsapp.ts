@@ -1,4 +1,4 @@
-import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { requireAdmin, requireStaffMember } from "./authHelpers";
@@ -222,6 +222,70 @@ export const getConnectionForOrg = internalQuery({
   },
 });
 
+export const sendApprovedBookingNotification = internalAction({
+  args: {
+    orgId: v.string(),
+    phone: v.string(),
+    recipientName: v.string(),
+    orgName: v.string(),
+    appointmentDate: v.number(),
+    purpose: v.string(),
+    senderClerkId: v.string(),
+    senderName: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const connection = await ctx.runQuery(internal.whatsapp.getConnectionForOrg, { orgId: args.orgId });
+    if (!connection) throw new Error("WhatsApp is not configured for this organization");
+    const phone = normalizePhone(args.phone, connection.defaultCountryCode);
+    const appointmentDate = new Date(args.appointmentDate).toLocaleString("en-GB", {
+      dateStyle: "long",
+      timeStyle: "short",
+    });
+    const accessToken = await decryptToken(connection.encryptionIv, connection.encryptedAccessToken);
+    const messageId = await metaRequest(connection.phoneNumberId, accessToken, {
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: phone,
+      type: "template",
+      template: {
+        name: connection.templateName,
+        language: { code: connection.languageCode },
+        components: [{
+          type: "body",
+          parameters: [
+            { type: "text", text: args.recipientName },
+            { type: "text", text: "Your appointment has been approved" },
+            { type: "text", text: args.recipientName },
+            { type: "text", text: args.orgName },
+            { type: "text", text: appointmentDate },
+            { type: "text", text: args.purpose || "Not specified" },
+          ],
+        }],
+      },
+    });
+    const displayMessage = [
+      "Your appointment has been approved",
+      `Visitor: ${args.recipientName}`,
+      `Organization: ${args.orgName}`,
+      `Date/time: ${appointmentDate}`,
+      args.purpose ? `Purpose: ${args.purpose}` : "",
+    ].filter(Boolean).join("\n");
+    await ctx.runMutation(internal.whatsapp.recordOutbound, {
+      orgId: args.orgId,
+      phoneNumberId: connection.phoneNumberId,
+      contactPhone: phone,
+      contactName: args.recipientName,
+      message: displayMessage,
+      metaMessageId: messageId,
+      templateName: connection.templateName,
+      senderClerkId: args.senderClerkId,
+      senderName: args.senderName,
+      createdAt: Date.now(),
+    });
+    return { messageId };
+  },
+});
+
 export const getConnectionByPhoneNumberId = internalQuery({
   args: { phoneNumberId: v.string() },
   handler: async (ctx, { phoneNumberId }) => {
@@ -327,68 +391,6 @@ export const markRead = mutation({
       }
     }
     await ctx.db.patch(conversationId, { unreadCount: 0 });
-  },
-});
-
-export const sendNotification = action({
-  args: {
-    phone: v.string(),
-    recipientName: v.string(),
-    eventName: v.string(),
-    visitorName: v.string(),
-    orgName: v.string(),
-    appointmentDate: v.string(),
-    purpose: v.string(),
-    consentConfirmed: v.boolean(),
-  },
-  handler: async (ctx, args) => {
-    if (!args.consentConfirmed) throw new Error("Confirm that the recipient agreed to receive WhatsApp messages");
-    const { orgId, identity, staff } = await requireStaffMember(ctx);
-    const connection = await ctx.runQuery(internal.whatsapp.getConnectionForOrg, { orgId });
-    if (!connection) throw new Error("Connect this organization’s WhatsApp number in Admin → WhatsApp first");
-    const phone = normalizePhone(args.phone, connection.defaultCountryCode);
-    const accessToken = await decryptToken(connection.encryptionIv, connection.encryptedAccessToken);
-    const displayMessage = [
-      args.eventName.trim(),
-      `Visitor: ${args.visitorName.trim()}`,
-      `Organization: ${args.orgName.trim()}`,
-      `Date/time: ${args.appointmentDate.trim()}`,
-      args.purpose.trim() ? `Purpose: ${args.purpose.trim()}` : "",
-    ].filter(Boolean).join("\n");
-    const messageId = await metaRequest(connection.phoneNumberId, accessToken, {
-      messaging_product: "whatsapp",
-      recipient_type: "individual",
-      to: phone,
-      type: "template",
-      template: {
-        name: connection.templateName,
-        language: { code: connection.languageCode },
-        components: [{
-          type: "body",
-          parameters: [
-            { type: "text", text: args.recipientName.trim() || "there" },
-            { type: "text", text: args.eventName.trim() },
-            { type: "text", text: args.visitorName.trim() },
-            { type: "text", text: args.orgName.trim() },
-            { type: "text", text: args.appointmentDate.trim() },
-            { type: "text", text: args.purpose.trim() || "Not specified" },
-          ],
-        }],
-      },
-    });
-    await ctx.runMutation(internal.whatsapp.recordOutbound, {
-      orgId,
-      phoneNumberId: connection.phoneNumberId,
-      contactPhone: phone,
-      contactName: args.recipientName.trim() || phone,
-      message: displayMessage,
-      metaMessageId: messageId,
-      templateName: connection.templateName,
-      senderClerkId: identity.subject,
-      senderName: staff?.name ?? (identity.name as string) ?? "Staff",
-      createdAt: Date.now(),
-    });
-    return { messageId };
   },
 });
 
